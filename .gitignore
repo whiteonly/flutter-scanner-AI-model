@@ -1,0 +1,30 @@
+# Ignore everything, then allow only what may be shared.
+# Secret keys, the label database, printed labels and phone photos stay out.
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/anticopy/
+!/maa_check_app/
+
+/anticopy/*
+!/anticopy/*.py
+!/anticopy/*.ipynb
+!/anticopy/*.bat
+!/anticopy/offline_template.html
+!/anticopy/offline.html
+!/anticopy/logo.webp
+!/anticopy/fonts/
+!/anticopy/vendor/
+!/anticopy/ai_data/
+
+# Never, wherever they are
+*.key
+*.pem
+*.jks
+*.keystore
+*.db
+*.db-*
+*.pt
+*.apk
+__pycache__/

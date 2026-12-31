@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MAA label check</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:20px 16px;background:#fff;color:#111;text-align:center}
+ label.btn{display:block;font-size:1.25em;padding:18px;border-radius:10px;background:#1a2b4a;color:#fff;cursor:pointer}
+ label.btn.busy{opacity:.5;pointer-events:none}
+ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+ label.btn:focus-within{outline:3px solid #0aa89e;outline-offset:3px}
+ .card{margin-top:22px;border-radius:10px;padding:18px 14px;border:2px solid}
+ .card h1{margin:0 0 8px;font-size:1.9em}
+ .ok{color:#0a7a3a}.warn{color:#9a5200}.bad{color:#b00020}.info{color:#1a2b4a}
+ .card p{color:#111;margin:8px 0}
+ table{border-collapse:collapse;margin:12px auto 0;color:#111;text-align:left}td{padding:4px 12px 4px 0}
+ .note{color:#555;font-size:.9em;margin-top:24px}
+</style></head><body>
+<h2>Check your MAA label</h2>
+<label class="btn" id="btn"><span id="btntext">Take a photo of the label</span><input id="f" type="file" accept="image/*" capture="environment"></label>
+<p class="note" style="margin-top:12px">Fill the picture with the label, keep it flat and sharp, and include the number.</p>
+<div id="out" aria-live="polite"></div>
+<script>__JSQR__</script>
+<script>__NACL__</script>
+<script>
+// Ed25519 public keys by key ID: they can verify labels, not make them.
+const PUBKEYS = Object.fromEntries(Object.entries(__PUBKEYS__).map(([k,v])=>[k,hex(v)]));
+const FORMAT = new TextEncoder().encode("__FORMAT__");
+
+function hex(h){return new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));}
+function b32(s){const A="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";let bits=0,val=0,out=[];
+  for(const c of s.trim().toUpperCase()){const i=A.indexOf(c);if(i<0)throw"bad";val=(val<<5)|i;bits+=5;
+    if(bits>=8){out.push((val>>>(bits-8))&255);bits-=8;}}return new Uint8Array(out);}
+function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+
+// Orange ink (layer B) absorbs blue light: the blue channel shows only layer B.
+function readBlueLayer(img){
+  for(const max of [1600,1100,800,600]){
+    const k=Math.min(1,max/Math.max(img.width,img.height));
+    const w=Math.round(img.width*k),h=Math.round(img.height*k);
+    const c=document.createElement("canvas");c.width=w;c.height=h;
+    const g=c.getContext("2d");g.drawImage(img,0,0,w,h);
+    const d=g.getImageData(0,0,w,h).data;let lo=255,hi=0;
+    for(let i=0;i<d.length;i+=4){lo=Math.min(lo,d[i+2]);hi=Math.max(hi,d[i+2]);}
+    const s=255/Math.max(1,hi-lo),px=new Uint8ClampedArray(d.length);
+    for(let i=0;i<d.length;i+=4){const v=(d[i+2]-lo)*s;px[i]=px[i+1]=px[i+2]=v;px[i+3]=255;}
+    const r=jsQR(px,w,h,{inversionAttempts:"dontInvert"});
+    if(r&&r.data)return r.data;
+  }
+  return null;
+}
+
+// Returns the label's fields, "unknown key", or null if it isn't one of ours.
+function verify(text){
+  const raw=b32(text),kid=raw[0],n=raw[1],fields=raw.slice(2,2+n),sig=raw.slice(2+n);
+  if(sig.length!==64)return null;
+  const pk=PUBKEYS[kid];if(!pk)return "unknown key";
+  const msg=new Uint8Array(FORMAT.length+1+fields.length);
+  msg.set(FORMAT);msg[FORMAT.length]=kid;msg.set(fields,FORMAT.length+1);
+  if(!nacl.sign.detached.verify(msg,sig,pk))return null;
+  if(n===5){                       // only the serial is inside
+    const num=fields.reduce((a,b)=>a*256+b,0);
+    return {serial:"MAA-"+String(num).padStart(10,"0")};
+  }
+  const [serial,product,batch,expiry]=new TextDecoder().decode(fields).split("|");
+  return {serial,product,batch,expiry};   // older 3 cm labels
+}
+
+// Opened from the server: use that address. Opened from a saved file: the
+// address it was saved from.
+const SERVER=location.protocol.startsWith("http")?location.origin:"__SERVER__";
+const $=id=>document.getElementById(id);
+
+async function timed(url,opts,ms){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
+  try{const r=await fetch(url,{...opts,signal:c.signal});if(!r.ok)throw r.status;return await r.text();}
+  finally{clearTimeout(t);}
+}
+
+async function online(file){
+  await timed(SERVER+"/ping",{cache:"no-store"},4000);        // quick test before the upload
+  const d=new FormData();d.append("photo",file);
+  return JSON.parse(await timed(SERVER+"/check",{method:"POST",body:d},60000));
+}
+
+async function offline(file){
+  const url=URL.createObjectURL(file),img=new Image();
+  try{await new Promise((ok,no)=>{img.onload=ok;img.onerror=no;img.src=url;});}
+  catch(_){return {result:"RETAKE",message:"The photo could not be opened."};}
+  finally{URL.revokeObjectURL(url);}
+  const text=readBlueLayer(img);
+  if(!text)return {result:"RETAKE",message:"Code not readable. Go closer, keep it sharp, use good white light."};
+  if(/^https?:/i.test(text))return {result:"OFFLINE",title:"GO ONLINE",message:"This label can only be checked with a connection to our server."};
+  let info=null;try{info=verify(text);}catch(_){}
+  if(!info)return {result:"FAKE",message:"This is not one of our labels."};
+  if(info==="unknown key")return {result:"OFFLINE",title:"GO ONLINE",message:"This saved page is too old to check this label."};
+  return {result:"RECALLED",message:"This is an old label design that is no longer used.",serial:info.serial};
+}
+
+const LOOK={GENUINE:["ok","GENUINE"],SUSPICIOUS:["warn","SUSPICIOUS"],FAKE:["bad","FAKE"],
+  RECALLED:["bad","DO NOT USE"],RETAKE:["info","TAKE ANOTHER PHOTO"],OFFLINE:["info",""]};
+function show(r){
+  const [cls,title]=LOOK[r.result]||LOOK.RETAKE;
+  const rows=["serial","product","batch","expiry"].filter(k=>r[k])
+    .map(k=>`<tr><td>${k[0].toUpperCase()+k.slice(1)}</td><td><b>${esc(r[k])}</b></td></tr>`).join("");
+  $("out").innerHTML=`<div class="card ${cls}"><h1>${esc(r.title||title)}</h1><p>${esc(r.message)}</p>`+
+    (rows?`<table>${rows}</table>`:"")+(r.notes||[]).map(n=>`<p><b>${esc(n)}</b></p>`).join("")+"</div>";
+}
+
+$("f").onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  $("btn").classList.add("busy");$("btntext").textContent="Checking...";$("out").innerHTML="";
+  let r;
+  try{r=await online(file);}
+  catch(_){try{r=await offline(file);}catch(_){r={result:"RETAKE",message:"Something went wrong. Please try again."};}}
+  show(r);
+  $("btn").classList.remove("busy");$("btntext").textContent="Check another label";e.target.value="";
+};
+</script>
+</body></html>

@@ -1,0 +1,12 @@
+flask
+opencv-python
+numpy
+pillow
+qrcode
+pymupdf
+cryptography
+# FasterViT serial reader
+torch
+torchvision
+timm
+fastervit
